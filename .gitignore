@@ -1,0 +1,26 @@
+# Arduino / ESP32 generated files
+build/
+.pio/
+.arduino/
+*.elf
+*.bin
+*.hex
+*.map
+*.o
+*.a
+*.uf2
+# Local configuration and editor files
+secrets.h
+.env
+.env.*
+!.env.example
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+# Keep personal captures local; curated anonymized data can be reviewed separately
+logs/raw/
+*.pcap
+*.pcapng
+*.asc
+*.blf

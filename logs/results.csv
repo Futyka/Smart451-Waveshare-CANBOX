@@ -1,0 +1,1 @@
+test_id,date_utc,vehicle_variant,board,firmware_commit,interface,bitrate,can_id,dlc,raw_before,raw_after,byte_bit_mask,reference_value,unit,formula,error,head_unit_profile,uart_packet,observed_reaction,source_file,time_range,verdict,notes
