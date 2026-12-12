@@ -67,6 +67,9 @@ Preferences prefs;
 // 5 prefix 7D, 6 prefix 41/01 and 41/03, 7 invert steer, 8 swap doors, 9 candidate outside temp, 10 invert handbrake,
 // 11 low fuel test (5 L threshold), 12 alternate 7D engine/speed (Toyota layout),
 // 13 independent A5 prefix for 41/02, matching recorded PQ dashboard tests.
+// Bit 14 (16384): opt-in Smart 451 coolant test frame on Ainavi UART.
+// Private diagnostic payload 41/03/F1, not a documented OEM command.
+constexpr uint32_t COOLANT_TEST_FLAG=16384u;
 constexpr uint32_t DEFAULT_CFG=1|2|4|8|16|32|128|512|1024|8192;
 struct Config {uint32_t flags=DEFAULT_CFG; float center=0, gain=1, fuelFactor=.003120192f, speedFactor=.0625f;};
 static Config cfg;
@@ -128,6 +131,16 @@ void bridgeTask(void*){
             txRaise(0x41,p,13,c.flags&8192,b);b.telemetryTx++;memcpy(b.lastTelemetry,b.lastHex,sizeof(b.lastTelemetry));
           }else b.telemetryBlocked++;
         }
+        // Opt-in experimental 41/03/F1 telemetry: [F1, raw 0x608 D0, 60].
+        // The 0x60 marker prevents treating a coincidental F1 frame as coolant.
+        // Never modify 41/02 (RPM, fuel, outside temperature).
+        if((c.flags&COOLANT_TEST_FLAG)&&good(f[TEMP],1,now)){
+          const uint8_t rawCoolant=f[TEMP].data[0];
+          if(rawCoolant>=40&&rawCoolant<=170){
+            uint8_t p[]={0xF1,rawCoolant,0x60};
+            txRaise(0x41,p,3,c.flags&8192,b);
+          }
+        }
         if((c.flags&2048)&&good(f[FUEL],1,now)){uint8_t p[]={3,uint8_t(f[FUEL].data[0]<=10?0x80:0)};txRaise(0x41,p,2,c.flags&64,b);}
         if(c.flags&4096){ // Optional Toyota-derived compatibility only, not verified Audi TT.
           if(rpmOK&&be16(f[RPM],2)<=16383){uint16_t w=be16(f[RPM],2)*4;uint8_t p[]={0x0A,uint8_t(w),uint8_t(w>>8)};txRaise(0x7D,p,3,c.flags&32,b);b.rpm7dTx++;}
@@ -138,13 +151,13 @@ void bridgeTask(void*){
     xSemaphoreTake(lockFrames,portMAX_DELAY);bridge=b;xSemaphoreGive(lockFrames);vTaskDelay(pdMS_TO_TICKS(10));
   }
 }
-void loadConfig(){prefs.begin("smart451final",false);cfg.flags=prefs.getUInt("flags",DEFAULT_CFG)&16383;
+void loadConfig(){prefs.begin("smart451final",false);cfg.flags=prefs.getUInt("flags",DEFAULT_CFG)&32767;
   // One-time migration: preserve calibration, master stop and other switches.
   // Enable tested A5 framing and ambient, restore telemetry; handbrake inversion per vehicle feedback.
   if(prefs.getUInt("schema",1)<2){cfg.flags|=16|512|1024|8192;cfg.flags&=~4096u;prefs.putUInt("flags",cfg.flags);prefs.putUInt("schema",2);}cfg.center=prefs.getFloat("center",0);cfg.gain=prefs.getFloat("gain",1);cfg.speedFactor=prefs.getFloat("speed",.0625f);cfg.fuelFactor=prefs.getFloat("fuel",.003120192f);if(!isfinite(cfg.center)||fabsf(cfg.center)>540)cfg.center=0;if(!isfinite(cfg.gain)||cfg.gain<.1||cfg.gain>5)cfg.gain=1;if(!isfinite(cfg.speedFactor)||cfg.speedFactor<.01||cfg.speedFactor>.2)cfg.speedFactor=.0625f;if(!isfinite(cfg.fuelFactor)||cfg.fuelFactor<.0001||cfg.fuelFactor>.02)cfg.fuelFactor=.003120192f;}
 void saveConfig(const Config& c){prefs.putUInt("flags",c.flags);prefs.putFloat("center",c.center);prefs.putFloat("gain",c.gain);prefs.putFloat("speed",c.speedFactor);prefs.putFloat("fuel",c.fuelFactor);}
 bool parseNum(const char* name,float lo,float hi,float& x){if(!server.hasArg(name))return false;String s=server.arg(name);char* end;float y=strtof(s.c_str(),&end);if(end==s.c_str()||*end||!isfinite(y)||y<lo||y>hi)return false;x=y;return true;}
-void handleConfig(){View v;getView(v);Config c=v.c;if(good(v.f[SPEED],2,v.now)&&be16(v.f[SPEED],0)*v.c.speedFactor>0.5){server.send(409,"text/plain","Opreste masina inainte de configurare");return;}float flags;if(!parseNum("flags",0,16383,flags)||flags!=floorf(flags)||!parseNum("center",-540,540,c.center)||!parseNum("gain",.1,5,c.gain)||!parseNum("speed",.01,.2,c.speedFactor)||!parseNum("fuel",.0001,.02,c.fuelFactor)){server.send(400,"text/plain","Setari invalide");return;}c.flags=(uint32_t)flags;xSemaphoreTake(lockFrames,portMAX_DELAY);cfg=c;xSemaphoreGive(lockFrames);saveConfig(c);server.send(200,"text/plain","OK");}
+void handleConfig(){View v;getView(v);Config c=v.c;if(good(v.f[SPEED],2,v.now)&&be16(v.f[SPEED],0)*v.c.speedFactor>0.5){server.send(409,"text/plain","Opreste masina inainte de configurare");return;}float flags;if(!parseNum("flags",0,32767,flags)||flags!=floorf(flags)||!parseNum("center",-540,540,c.center)||!parseNum("gain",.1,5,c.gain)||!parseNum("speed",.01,.2,c.speedFactor)||!parseNum("fuel",.0001,.02,c.fuelFactor)){server.send(400,"text/plain","Setari invalide");return;}c.flags=(uint32_t)flags;xSemaphoreTake(lockFrames,portMAX_DELAY);cfg=c;xSemaphoreGive(lockFrames);saveConfig(c);server.send(200,"text/plain","OK");}
 void handleStop(){xSemaphoreTake(lockFrames,portMAX_DELAY);cfg.flags&=~1u;Config c=cfg;xSemaphoreGive(lockFrames);saveConfig(c);server.send(200,"text/plain","UART STOP");}
 void handleCenter(){View v;getView(v);if(!good(v.f[STEER],2,v.now,500)||!good(v.f[SPEED],2,v.now)||be16(v.f[SPEED],0)*v.c.speedFactor>0.5){server.send(409,"text/plain","Stationar cu CAN activ");return;}v.c.center=wheelAngle(v.f[STEER]);xSemaphoreTake(lockFrames,portMAX_DELAY);cfg=v.c;xSemaphoreGive(lockFrames);saveConfig(v.c);server.send(200,"text/plain","OK");}
 void handleTripReset(){xSemaphoreTake(lockFrames,portMAX_DELAY);resetTripSeq++;xSemaphoreGive(lockFrames);server.send(200,"text/plain","OK");}
@@ -199,7 +212,7 @@ $('gpsBtn').onclick=gpsStart;$('start').onclick=startLog;$('stop').onclick=stopL
 async function init(){buttons();if(!window.isSecureContext)$('warning').textContent='HTTP local: GPS poate fi blocat. In Chrome, daca optiunea exista, adauga http://192.168.4.1 la chrome://flags/#unsafely-treat-insecure-origin-as-secure si relanseaza Chrome. Activeaza numai pentru acest IP si dezactiveaza dupa test.';try{db=await openDB();const all=await refreshSessions();session=all.find(s=>s.active)||all[0]||null;if(session?.active){running=true;pendingMark='RESUME';gpsStart();holdScreen();}await showStorage();}catch(e){err('Stocare indisponibila: '+e.message);}buttons();poll();setInterval(showStorage,15000);}
 init();
 const fields=[['speed','Viteza','km/h'],['mph','Viteza','mph'],['rpm','Turatie','RPM'],['coolant','Racire','°C'],['outside','Exterior (candidat)','°C'],['outsideRaw','Exterior RAW 408 D4',''],['iat','Admisie','°C'],['oil','Ulei (candidat)','°C'],['rate','Consum instant','L/h'],['instant','Consum instant','L/100 km'],['tank','Rezervor','L'],['battery','Baterie','V'],['odo','Kilometraj','km'],['gear','Treapta',''],['angle','Volan UART','°'],['pedal','Acceleratie','%'],['tripKm','Trip','km'],['tripFuel','Trip consum','L'],['average','Consum mediu','L/100 km'],['range','Autonomie estimata','km'],['tripSec','Trip timp','s'],['reverse','Reverse',''],['hand','Frana mana',''],['brake','Frana pedala',''],['belt','Centura cuplata',''],['rightDoor','Usa dreapta',''],['leftDoor','Usa stanga',''],['trunk','Portbagaj',''],['left','Semnal stanga',''],['right','Semnal dreapta',''],['position','Pozitii',''],['low','Faza scurta',''],['high','Faza lunga',''],['wiper','Stergator',''],['wiperHigh','Stergator rapid',''],['fan','Ventilator','']];
-const opts=['UART automat','26 Directie','7D/01 Lumini si semnalizare','41/01 Usi + frana mana + centura (PQ)','41/02 Telemetrie (PQ)','Prefix A5 pentru 7D','Prefix A5 pentru 41/01 + 41/03','Inverseaza volan','Inverseaza usile stanga/dreapta','Exterior 408 D4 (candidat) in 41/02','Inverseaza frana mana UART','TEST: avertizare rezervor <= 5 L','TEST: 7D/0A RPM + 7D/03 viteza (Toyota)','Prefix A5 pentru 41/02 (test PQ confirmat)'];
+const opts=['UART automat','26 Directie','7D/01 Lumini si semnalizare','41/01 Usi + frana mana + centura (PQ)','41/02 Telemetrie (PQ)','Prefix A5 pentru 7D','Prefix A5 pentru 41/01 + 41/03','Inverseaza volan','Inverseaza usile stanga/dreapta','Exterior 408 D4 (candidat) in 41/02','Inverseaza frana mana UART','TEST: avertizare rezervor <= 5 L','TEST: 7D/0A RPM + 7D/03 viteza (Toyota)','Prefix A5 pentru 41/02 (test PQ confirmat)','TEST: 41/03/F1 temperatura apa (CAN 608 D0)'];
 for(let [k,l,u] of fields){let d=document.createElement('div');d.style.cssText='background:#101827;padding:8px;border-radius:8px';let a=document.createElement('small');a.textContent=l;let b=document.createElement('div');b.id='val_'+k;b.textContent='--';b.style.fontWeight='bold';d.append(a,b);$('tiles').append(d)}
 opts.forEach((label,i)=>{let l=document.createElement('label');let a=document.createElement('input');a.type='checkbox';a.id='flag'+i;l.append(a,document.createTextNode(' '+label));$('switches').append(l)});
 let cfgLoaded=false;function loadCfg(s){opts.forEach((_,i)=>$('flag'+i).checked=!!(s.flags&(1<<i)));for(let k of ['center','gain','speedFactor','fuelFactor'])$(k).value=s[k];cfgLoaded=true;}
