@@ -141,6 +141,27 @@ void bridgeTask(void*){
             txRaise(0x41,p,3,c.flags&8192,b);
           }
         }
+        // Audi TT test profile: private Raise-framed Smart 451 data extensions.
+        // These are not official Audi TT CANBOX signal identifiers. The Android
+        // consumer must recognize F2/F3 explicitly; stock MCU may ignore them.
+        // Controlled by the same experimental telemetry switch as F1.
+        // F2 body/controls: [F2, gear 418 D0, body 423 D1/D2/D3,
+        // brake 328 D5, reverse 412 D6, handbrake 200 D0].
+        if((c.flags&COOLANT_TEST_FLAG)&&good(f[GEAR],1,now)&&good(f[BODY],4,now)
+           &&good(f[SPEED],6,now)&&good(f[CLUSTER],7,now)&&good(f[HAND],1,now)){
+          uint8_t p[]={0xF2,f[GEAR].data[0],f[BODY].data[1],f[BODY].data[2],
+                       f[BODY].data[3],f[SPEED].data[5],f[CLUSTER].data[6],f[HAND].data[0]};
+          txRaise(0x41,p,sizeof(p),c.flags&8192,b);
+        }
+        // F3 engine/aux: [F3, coolant 608 D0, IAT 608 D1,
+        // voltage 412 D5, pedal 210 D2, blower 443 D0, fuel-rate 608 D5/D6].
+        // Raw units deliberately preserved; no speculative conversion applied.
+        if((c.flags&COOLANT_TEST_FLAG)&&good(f[TEMP],7,now)
+           &&good(f[CLUSTER],6,now)&&good(f[PEDAL],3,now)&&good(f[CLIMATE],1,now)){
+          uint8_t p[]={0xF3,f[TEMP].data[0],f[TEMP].data[1],f[CLUSTER].data[5],
+                       f[PEDAL].data[2],f[CLIMATE].data[0],f[TEMP].data[5],f[TEMP].data[6]};
+          txRaise(0x41,p,sizeof(p),c.flags&8192,b);
+        }
         if((c.flags&2048)&&good(f[FUEL],1,now)){uint8_t p[]={3,uint8_t(f[FUEL].data[0]<=10?0x80:0)};txRaise(0x41,p,2,c.flags&64,b);}
         if(c.flags&4096){ // Optional Toyota-derived compatibility only, not verified Audi TT.
           if(rpmOK&&be16(f[RPM],2)<=16383){uint16_t w=be16(f[RPM],2)*4;uint8_t p[]={0x0A,uint8_t(w),uint8_t(w>>8)};txRaise(0x7D,p,3,c.flags&32,b);b.rpm7dTx++;}
